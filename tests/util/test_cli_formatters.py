@@ -4,16 +4,23 @@ Unit tests for CLI formatting utilities.
 Tests CSV output formatting, including:
 - Newline handling across platforms
 - BpmCandidate postprocessing for reports
+- Metadata (read) output: stream length and stream-info values
 """
 
+import csv
+import io
+import json
 import pytest
 import tempfile
 import os
+import shutil
 from pathlib import Path
 
+from models.media_file import MediaFile
 from util.cli_formatters import (
     _format_as_csv,
     format_analysis_results,
+    format_metadata_output,
     write_output,
 )
 
@@ -243,3 +250,73 @@ class TestFormatAnalysisResults:
         output = format_analysis_results(results, 'TestAnalyzer', 'csv')
 
         assert 'skipped' in output.lower() or 'Skipped' in output
+
+# 320 kbps MP3 whose stream length is exactly 1.256 seconds.
+METADATA_FIXTURE = Path(__file__).parent.parent / "fixtures" / "metadata" / "sample_dtmf_ansi.mp3"
+FORMATTED_FIXTURE_LENGTH = "1.256 (00:00:01)"
+RAW_DICT_MARKER = "{'value'"
+
+
+@pytest.fixture
+def fixture_media_file(tmp_path: Path) -> MediaFile:
+    """A MediaFile for a copy of METADATA_FIXTURE, so the fixture itself is never opened for writing."""
+    copy_path = tmp_path / METADATA_FIXTURE.name
+    shutil.copy(METADATA_FIXTURE, copy_path)
+    return MediaFile(str(copy_path))
+
+
+def _csv_rows(output: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(io.StringIO(output)))
+
+
+class TestFormatMetadataOutput:
+    """format_metadata_output always shows the stream length and unwraps stream-info values."""
+
+    @pytest.mark.parametrize("output_format", ["table", "list"])
+    def test_human_formats_show_length_with_clock_readout(self, fixture_media_file: MediaFile,
+                                                          output_format: str) -> None:
+        output = format_metadata_output([fixture_media_file], output_format=output_format)
+        assert FORMATTED_FIXTURE_LENGTH in output
+        assert RAW_DICT_MARKER not in output
+
+    def test_csv_shows_length_as_numeric_seconds(self, fixture_media_file: MediaFile) -> None:
+        rows = _csv_rows(format_metadata_output([fixture_media_file], output_format='csv'))
+        assert float(rows[0]['length']) == pytest.approx(1.256)
+
+    def test_json_keeps_only_stream_length_without_stream_info(self, fixture_media_file: MediaFile) -> None:
+        data = json.loads(format_metadata_output([fixture_media_file], output_format='json'))[0]
+        assert 'length' not in data['tags']
+        assert list(data['stream_info'].keys()) == ['length']
+        assert data['stream_info']['length']['value'] == pytest.approx(1.256)
+
+    def test_json_with_stream_info_keeps_full_section(self, fixture_media_file: MediaFile) -> None:
+        data = json.loads(format_metadata_output([fixture_media_file], output_format='json',
+                                                 include_stream_info=True))[0]
+        assert data['stream_info']['bitrate']['value'] == 320000
+        assert data['stream_info']['length']['value'] == pytest.approx(1.256)
+
+    def test_csv_with_stream_info_shows_plain_values(self, fixture_media_file: MediaFile) -> None:
+        output = format_metadata_output([fixture_media_file], output_format='csv', include_stream_info=True)
+        row = _csv_rows(output)[0]
+        assert row['bitrate'] == '320000'
+        assert row['sample_rate'] == '44100'
+        assert row['channels'] == '2'
+        assert RAW_DICT_MARKER not in output
+
+    @pytest.mark.parametrize("output_format", ["table", "list"])
+    def test_human_formats_with_stream_info_show_plain_values(self, fixture_media_file: MediaFile,
+                                                              output_format: str) -> None:
+        output = format_metadata_output([fixture_media_file], output_format=output_format,
+                                        include_stream_info=True)
+        assert '320000' in output
+        assert FORMATTED_FIXTURE_LENGTH in output
+        assert RAW_DICT_MARKER not in output
+
+    @pytest.mark.parametrize("include_stream_info", [False, True])
+    def test_tag_filter_selects_length(self, fixture_media_file: MediaFile, include_stream_info: bool) -> None:
+        output = format_metadata_output([fixture_media_file], output_format='csv',
+                                        include_stream_info=include_stream_info, tag_filter=['length'])
+        reader = csv.DictReader(io.StringIO(output))
+        rows = list(reader)
+        assert reader.fieldnames == ['directory', 'filename', 'length']
+        assert float(rows[0]['length']) == pytest.approx(1.256)
