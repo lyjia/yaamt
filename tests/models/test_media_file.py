@@ -9,7 +9,7 @@ import time
 from models.media_file import MediaFile
 from models.edit_manager import EditManager
 from util.const import KEY_DATE, KEY_REMIXER, KEY_TITLE, KEY_ARTIST, KEY_ALBUM, KEY_GENRE, KEY_BPM, KEY_INITIAL_KEY, PROJECT_ROOT, KEY_IS_MEDIA, KEY_TAG_GENERIC, KEY_TAG_INTERNAL
-from util.exceptions import InvalidFileError, UnwritableTagsError
+from util.exceptions import InvalidFileError, UnwritableTagsError, MediaFileSaveError
 
 # Define the directory containing the test fixtures.
 FIXTURE_DIR = PROJECT_ROOT / "tests" / "fixtures" / "metadata"
@@ -141,11 +141,12 @@ def test_empty_file(tmp_path):
 
 @pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0,
-    reason="root bypasses file permission bits, so chmod 444 cannot trigger PermissionError",
+    reason="root bypasses file permission bits, so chmod 444 cannot make the save fail",
 )
 def test_write_permissions_error(tmp_path):
     """
-    Tests that a PermissionError is raised when trying to write to a file without write permissions.
+    Tests that saving a file without write permissions raises MediaFileSaveError
+    with a short cause, and no tag dump or raw mutagen text.
     """
     # Create a temporary copy of the file to write to.
     temp_media_path = tmp_path / "write_protected.mp3"
@@ -159,11 +160,10 @@ def test_write_permissions_error(tmp_path):
         mf = MediaFile(str(temp_media_path), enable_write=True)
         edit_manager = EditManager()
         edit_manager.register_media_files([mf])
-        with pytest.raises(PermissionError):
-            # Try to stage a change and commit it
-            edit_manager.stage_change([mf], KEY_TITLE, "New Title")
-            # This should raise PermissionError when trying to save
+        edit_manager.stage_change([mf], KEY_TITLE, "New Title")
+        with pytest.raises(MediaFileSaveError) as info:
             mf.save({KEY_TAG_GENERIC: {KEY_TITLE: "New Title"}})
+        assert str(info.value) == "File is locked by another program or read-only"
 
     finally:
         # Restore write permissions to allow cleanup

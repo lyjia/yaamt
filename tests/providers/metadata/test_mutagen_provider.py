@@ -1,8 +1,13 @@
+import errno
+import os
 import shutil
 from pathlib import Path
 import mutagen
 import pytest
+from unittest.mock import patch
+from mutagen import MutagenError
 from providers.metadata.mutagen_provider import MutagenProvider
+from util.exceptions import MediaFileSaveError, SAVE_ERROR_CAUSE_READ_ONLY
 from util.const import (KEY_INITIAL_KEY, KEY_TITLE, KEY_ARTIST, KEY_ALBUM, KEY_GENRE, KEY_BPM,
                         KEY_MUSICBRAINZ_RECORDING_ID, KEY_ACOUSTID_ID, KEY_ACOUSTID_FINGERPRINT,
                         KEY_REPLAYGAIN_TRACK_GAIN, KEY_REPLAYGAIN_ALBUM_GAIN,
@@ -332,3 +337,48 @@ def test_mp3_key_delete_removes_txxx_alias(tmp_path, desc):
     raw = mutagen.File(str(path))
     assert 'TKEY' not in raw
     assert f'TXXX:{desc}' not in raw
+
+
+def _writable_mp3_provider(tmp_path) -> MutagenProvider:
+    temp_path = tmp_path / MP3_FIXTURE.name
+    shutil.copy(MP3_FIXTURE, temp_path)
+    provider = MutagenProvider(str(temp_path))
+    provider.set_tag(KEY_TITLE, "New Title")
+    return provider
+
+
+@pytest.mark.skipif(not MP3_FIXTURE.exists(), reason="MP3 fixture not present")
+@pytest.mark.parametrize("code, cause", [
+    (errno.ENOSPC, "The disk is full"),
+    (errno.EACCES, "File is locked by another program or read-only"),
+])
+def test_save_maps_wrapped_os_error_to_short_cause(tmp_path, code, cause):
+    """mutagen wraps the OSError as MutagenError(oserror); the provider unwraps
+    it and reports only the short cause, with no tag dump."""
+    provider = _writable_mp3_provider(tmp_path)
+    wrapped = MutagenError(OSError(code, os.strerror(code), provider._file_path))
+    with patch.object(provider._audio, "save", side_effect=wrapped):
+        with pytest.raises(MediaFileSaveError) as info:
+            provider.save()
+    assert str(info.value) == cause
+    assert info.value.original.errno == code
+    assert "{" not in str(info.value)
+
+
+@pytest.mark.skipif(not MP3_FIXTURE.exists(), reason="MP3 fixture not present")
+def test_save_lets_non_os_errors_propagate(tmp_path):
+    provider = _writable_mp3_provider(tmp_path)
+    with patch.object(provider._audio, "save", side_effect=ValueError("bad frame")):
+        with pytest.raises(ValueError, match="bad frame"):
+            provider.save()
+
+
+def test_save_unwritable_provider_reports_short_cause(tmp_path):
+    """A file mutagen cannot open is not writable; saving it gives a short cause
+    rather than the old message with the tag object and literal placeholders."""
+    not_audio = tmp_path / "not_audio.txt"
+    not_audio.write_text("plain text")
+    provider = MutagenProvider(str(not_audio))
+    with pytest.raises(MediaFileSaveError) as info:
+        provider.save()
+    assert str(info.value) == SAVE_ERROR_CAUSE_READ_ONLY
