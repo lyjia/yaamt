@@ -56,6 +56,9 @@ SUPPORTED_EXTENSIONS = ['.mp3', '.flac', '.wav']
 # Output formats
 OUTPUT_FORMATS = ['list', 'table', 'csv', 'json']
 
+# `read` always shows the stream length; --stream-info adds the rest.
+READ_STREAM_INFO_HELP = 'Also show bitrate, sample rate, channels, format and other stream fields'
+
 
 def get_files(paths: list[str], recursive: bool = False) -> list[str]:
     """
@@ -171,7 +174,7 @@ def cmd_help(args: argparse.Namespace) -> int:
             print("  -f, --output-format   Output format: list, table, csv, json (default: table)")
             print("  -o, --output-file     Write to file instead of stdout")
             print("  --tags TAG1,TAG2,...  Show only specified tags")
-            print("  --stream-info         Include stream information")
+            print(f"  --stream-info         {READ_STREAM_INFO_HELP}")
             print("  --internal            Include internal file info")
             print()
             print("Formats:")
@@ -625,7 +628,7 @@ def main() -> int:
                            help='Output format (default: table)')
     read_parser.add_argument('-o', '--output-file', help='Write to file instead of stdout')
     read_parser.add_argument('--tags', help='Comma-separated list of tags to show')
-    read_parser.add_argument('--stream-info', action='store_true', help='Include stream information')
+    read_parser.add_argument('--stream-info', action='store_true', help=READ_STREAM_INFO_HELP)
     read_parser.add_argument('--internal', action='store_true', help='Include internal file info')
     read_parser.add_argument('paths', nargs='+', help='Files or directories to read')
 

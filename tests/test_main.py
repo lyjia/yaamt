@@ -11,6 +11,7 @@ from util.const import ANALYSIS_STATUS_SUCCESS, ANALYSIS_STATUS_SKIPPED, ANALYSI
 
 # Fixture file to use for testing
 SOURCE_FILE = os.path.join(os.path.dirname(__file__), "fixtures/metadata/sample_dtmf_unicode.mp3")
+FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures/metadata")
 SOURCE_FILE_NO_META = os.path.join(os.path.dirname(__file__), "fixtures/metadata/sample_dtmf_nometa.mp3")
 
 
@@ -58,6 +59,44 @@ class TestMainCli:
         assert len(data) == 1
         assert data[0]["tags"]["artist"]["value"] == "Lyjia"
         assert data[0]["tags"]["album"]["value"] == "pytest"
+
+    def test_read_json_reports_stream_length_not_tlen_tag(self, tmp_path, mock_argv, capsys):
+        """Default JSON has stream_info.length only, and no phantom tags.length (#98)."""
+        test_file = tmp_path / "test.mp3"
+        shutil.copy(SOURCE_FILE_NO_META, test_file)
+        mock_argv.extend(['read', '-f', 'json', str(test_file)])
+
+        assert main() == SYS_RETURN_SUCCESS
+        data = json.loads(capsys.readouterr().out)[0]
+        assert "length" not in data["tags"]
+        assert list(data["stream_info"].keys()) == ["length"]
+        assert data["stream_info"]["length"]["value"] == pytest.approx(1.2528)
+
+    @pytest.mark.parametrize("fixture_name, expected_length", [
+        ("sample_dtmf_nometa.mp3", "1.253 (00:00:01)"),
+        ("sample_dtmf_nometa.flac", "1.200 (00:00:01)"),
+        ("lyjia_dnb019_175bpm.wav", "5.486 (00:00:05)"),
+    ])
+    def test_read_table_shows_formatted_length(self, tmp_path, mock_argv, capsys, fixture_name, expected_length):
+        """Default table output shows the stream length for MP3, FLAC and WAV alike (#98)."""
+        test_file = tmp_path / fixture_name
+        shutil.copy(os.path.join(FIXTURES_DIR, fixture_name), test_file)
+        mock_argv.extend(['read', '-f', 'table', str(test_file)])
+
+        assert main() == SYS_RETURN_SUCCESS
+        assert expected_length in capsys.readouterr().out
+
+    def test_read_stream_info_table_shows_plain_values(self, tmp_path, mock_argv, capsys):
+        """--stream-info columns show values, not the raw value/provider dict (#98)."""
+        test_file = tmp_path / "test.mp3"
+        shutil.copy(SOURCE_FILE_NO_META, test_file)
+        mock_argv.extend(['read', '--stream-info', '-f', 'table', '--tags', 'length,bitrate', str(test_file)])
+
+        assert main() == SYS_RETURN_SUCCESS
+        out = capsys.readouterr().out
+        assert "320000" in out
+        assert "1.253 (00:00:01)" in out
+        assert "{'value'" not in out
 
     def test_file_not_found(self, mock_argv, capsys):
         """Test handling of file not found errors."""

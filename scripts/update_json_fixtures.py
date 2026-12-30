@@ -56,6 +56,7 @@ def main():
                 main_py_path,
                 'read',               # The 'read' command
                 '-f', 'json',         # Output format: JSON
+                '--stream-info',      # Sidecars hold the full stream_info section
                 audio_file_path
             ]
 

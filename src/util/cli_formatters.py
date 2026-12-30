@@ -20,7 +20,15 @@ from pathlib import Path
 from providers import get_analyzers_by_category, get_all_categories, get_analyzer_by_name, ProviderType
 from providers.analysis import AnalyzerBase, AnalyzerCategory
 from util.analyzer_options import AnalyzerOption, get_common_analyzer_options
-from util.const import ANALYSIS_STATUS_SKIPPED, ANALYSIS_STATUS_ERROR
+from util.const import ANALYSIS_STATUS_SKIPPED, ANALYSIS_STATUS_ERROR, KEY_LENGTH, KEY_STREAM_INFO, KEY_VALUE
+from util.display import human_readable_duration
+
+# Stream-info keys that `read` shows even without --stream-info.
+READ_ALWAYS_SHOWN_STREAM_INFO_KEYS = (KEY_LENGTH,)
+
+# Output formats meant for people rather than scripts. Some values get a
+# friendlier rendering in these; machine formats (csv, json) keep raw values.
+HUMAN_READABLE_OUTPUT_FORMATS = ('table', 'list')
 
 
 def format_analyzer_list(category_filter: str | None = None) -> str:
@@ -447,6 +455,34 @@ def format_analysis_results(
         return _format_as_table(table_rows, table_columns, 'filepath')
 
 
+def _select_stream_info(stream_info: dict[str, Any], include_all: bool) -> dict[str, Any]:
+    """Return every stream-info entry if include_all, else only the always-shown ones."""
+    if include_all:
+        return stream_info
+    return {key: entry for key, entry in stream_info.items() if key in READ_ALWAYS_SHOWN_STREAM_INFO_KEYS}
+
+
+def _format_length_for_display(seconds: Any) -> Any:
+    """Render a length as seconds to three decimals plus a clock readout, e.g. '342.750 (00:05:42)'."""
+    if not isinstance(seconds, (int, float)):
+        return seconds
+    return f"{seconds:.3f} ({human_readable_duration(seconds)})"
+
+
+# Per-key renderers applied to stream-info values in human-readable formats.
+_HUMAN_READABLE_STREAM_INFO_FORMATTERS = {
+    KEY_LENGTH: _format_length_for_display,
+}
+
+
+def _format_stream_info_value(key: str, value: Any, output_format: str) -> Any:
+    """Return a stream-info value as it should appear in a row for output_format."""
+    formatter = _HUMAN_READABLE_STREAM_INFO_FORMATTERS.get(key)
+    if formatter and output_format in HUMAN_READABLE_OUTPUT_FORMATS:
+        return formatter(value)
+    return value
+
+
 def format_metadata_output(
     media_files: list,
     output_format: str = 'table',
@@ -462,7 +498,8 @@ def format_metadata_output(
         media_files: List of MediaFile instances
         output_format: Output format - 'list', 'table', 'csv', or 'json'
         include_tags: Include tag metadata
-        include_stream_info: Include stream information
+        include_stream_info: Include all stream information. The keys in
+            READ_ALWAYS_SHOWN_STREAM_INFO_KEYS are included either way.
         include_internal: Include internal file info
         tag_filter: Optional list of specific tags to show (if None, show all)
 
@@ -476,8 +513,7 @@ def format_metadata_output(
             # Filter if requested
             if not include_tags:
                 data.pop('tags', None)
-            if not include_stream_info:
-                data.pop('stream_info', None)
+            data[KEY_STREAM_INFO] = _select_stream_info(data.get(KEY_STREAM_INFO, {}), include_stream_info)
             if not include_internal:
                 data.pop('internal', None)
 
@@ -500,8 +536,8 @@ def format_metadata_output(
         # Collect keys
         if include_tags:
             all_keys.update(data.get('tags', {}).keys())
-        if include_stream_info:
-            all_keys.update(data.get('stream_info', {}).keys())
+        stream_info = _select_stream_info(data.get(KEY_STREAM_INFO, {}), include_stream_info)
+        all_keys.update(stream_info.keys())
         if include_internal:
             all_keys.update(data.get('internal', {}).keys())
 
@@ -513,10 +549,10 @@ def format_metadata_output(
             for key, value in data.get('tags', {}).items():
                 row[key] = value.get('value', '')
 
-        # Add stream info values
-        if include_stream_info:
-            for key, value in data.get('stream_info', {}).items():
-                row[key] = value
+        # Add stream info values. These overwrite a tag of the same name (such
+        # as an ID3 TLEN 'length' tag): the stream value is the measured one.
+        for key, entry in stream_info.items():
+            row[key] = _format_stream_info_value(key, entry.get(KEY_VALUE), output_format)
 
         # Add internal values
         if include_internal:
