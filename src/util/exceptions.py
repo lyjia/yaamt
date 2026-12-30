@@ -21,14 +21,16 @@ class UnwritableTagsError(Exception):
 # User-facing causes for OS errors raised while saving a file, keyed by errno.
 # On Windows, Python maps both ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
 # (file open in another program) to EACCES, so its cause covers both.
+_SAVE_ERROR_CAUSE_LOCKED = "File is locked by another program or read-only"
+_SAVE_ERROR_CAUSE_IN_USE = "File is in use by another program"
 SAVE_ERROR_CAUSES: dict[int, str] = {
-    errno.EACCES: "File is locked by another program or read-only",
-    errno.EPERM: "File is locked by another program or read-only",
+    errno.EACCES: _SAVE_ERROR_CAUSE_LOCKED,
+    errno.EPERM: _SAVE_ERROR_CAUSE_LOCKED,
     errno.EROFS: "The drive or folder is read-only",
     errno.ENOSPC: "The disk is full",
     errno.ENOENT: "The file no longer exists; it was moved or deleted",
-    errno.EBUSY: "File is in use by another program",
-    errno.ETXTBSY: "File is in use by another program",
+    errno.EBUSY: _SAVE_ERROR_CAUSE_IN_USE,
+    errno.ETXTBSY: _SAVE_ERROR_CAUSE_IN_USE,
     errno.EIO: "The disk reported an error while writing",
 }
 
