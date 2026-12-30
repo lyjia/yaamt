@@ -5,6 +5,7 @@ from typing import Any
 from fnmatch import fnmatchcase
 
 import mutagen
+from mutagen import MutagenError
 from mutagen.easyid3 import EasyID3
 from mutagen.easymp4 import EasyMP4, EasyMP4Tags
 from mutagen.flac import FLAC
@@ -22,7 +23,8 @@ from util.const import KEY_DATE, KEY_BITRATE, KEY_CHANNELS, KEY_FORMAT, KEY_SAMP
     KEY_DISC_SUBTITLE, KEY_LANGUAGE, KEY_GENRE, KEY_COMMENT, KEY_MUSICBRAINZ_RECORDING_ID, KEY_ACOUSTID_ID, \
     KEY_ACOUSTID_FINGERPRINT, KEY_ACOUSTID_SCORE, KEY_REPLAYGAIN_TRACK_GAIN, KEY_REPLAYGAIN_ALBUM_GAIN, \
     KEY_REPLAYGAIN_TRACK_PEAK, KEY_REPLAYGAIN_ALBUM_PEAK
-from util.exceptions import SomethingsReallyFuckedUpException, InvalidFileError
+from util.exceptions import SomethingsReallyFuckedUpException, InvalidFileError, MediaFileSaveError, \
+    SAVE_ERROR_CAUSE_READ_ONLY
 from util.logging import log
 from .base import MetadataProviderBase
 
@@ -468,20 +470,22 @@ class MutagenProvider(MetadataProviderBase):
         return self._write_enabled
 
     def save(self) -> None:
-        # log.debug(f"Saving file: {self._file_path}")
-        if self._write_enabled and self._audio is not None:
-            try:
-                self._audio.save(self._file_path)
-                log.debug(f"Successfully saved file: {self._file_path}")
-            except Exception as e:
-                log.error(f"Failed to save file: {self._file_path}, error: {e}")
-                if "Permission denied" in str(e):
-                    raise PermissionError(
-                        f"File is not writable. Mutagen returned: <{e}>. (write_enabled is {self._write_enabled} and _audio is {self._audio})")
-                else:
-                    raise
-
-        else:
-            log.error(f"File not writable: {self._file_path}")
-            raise PermissionError(
-                "File is not writable. (write_enabled is {self._write_enabled} and _audio is {self._audio})")
+        if not self._write_enabled or self._audio is None:
+            # MediaFile.save already refuses read-only files; this is a fallback.
+            log.error(f"Failed to save {self._file_path}: {SAVE_ERROR_CAUSE_READ_ONLY}")
+            raise MediaFileSaveError(SAVE_ERROR_CAUSE_READ_ONLY)
+        try:
+            self._audio.save(self._file_path)
+        except (MutagenError, OSError) as e:
+            # mutagen wraps the OSError from opening the file as MutagenError(oserror).
+            original = e
+            if isinstance(e, MutagenError) and e.args and isinstance(e.args[0], OSError):
+                original = e.args[0]
+            if not isinstance(original, OSError):
+                raise
+            error = MediaFileSaveError.from_os_error(original)
+            log.error(f"Failed to save {self._file_path}: {error.cause}")
+            # Lazy %-formatting: the tag repr is only built when debug logging is on.
+            log.debug("Raw save error for %s (tags: %r)", self._file_path, self._audio, exc_info=True)
+            raise error from e
+        log.debug(f"Successfully saved file: {self._file_path}")

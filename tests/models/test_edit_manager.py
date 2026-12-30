@@ -1,3 +1,4 @@
+import errno
 import pytest
 from typing import Any
 from unittest.mock import Mock, patch
@@ -10,6 +11,7 @@ import tempfile
 import threading
 from util.const import KEY_REMIXER, PROJECT_ROOT, KEY_TAG_INTERNAL, KEY_TAG_GENERIC, KEY_VALUE, KEY_PROVIDER
 from util.logging import log
+from util.exceptions import MediaFileSaveError
 from util.const import IN_GITHUB_RUNNER
 
 @pytest.fixture
@@ -397,6 +399,20 @@ class TestEditManager:
         assert saved == [self.dummy_media_file.file_id]
         assert errors == []
         assert self.edit_manager.has_staged_changes() is False
+
+    def test_failed_save_reports_short_cause(self):
+        """A save error reaches the user as "<path>: <cause>", with no tag dump,
+        and the edit stays staged for retry."""
+        self.edit_manager.stage_change([self.dummy_media_file], 'title', 'Keep Me')
+        error = MediaFileSaveError.from_os_error(OSError(errno.EACCES, "Permission denied"))
+
+        with patch.object(self.dummy_media_file, 'save', side_effect=error):
+            saved, errors = self.edit_manager.commit_changes_sync()
+
+        assert saved == []
+        assert errors == [f"{self.dummy_media_file.file_path}: File is locked by another program or read-only"]
+        assert "{" not in errors[0] and "}" not in errors[0]
+        assert self.edit_manager.get_staged_value_for_file(self.dummy_media_file, 'title') == 'Keep Me'
 
     def test_partial_failure_keeps_only_failed_files_staged(self, temp_media_file_factory):
         """When one of several files fails, only that file stays staged."""

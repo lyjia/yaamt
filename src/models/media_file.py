@@ -225,6 +225,7 @@ class MediaFile:
 
         Raises:
             PermissionError: If write is not enabled for this file
+            MediaFileSaveError: If writing to disk fails; ``str()`` is a short, user-facing cause
             ValueError: If transformation fails for any tag
         """
         if not self._write_enabled:
