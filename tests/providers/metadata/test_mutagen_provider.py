@@ -1,4 +1,5 @@
 import errno
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from mutagen import MutagenError
 from providers.metadata.mutagen_provider import MutagenProvider
 from util.exceptions import MediaFileSaveError, SAVE_ERROR_CAUSE_READ_ONLY
+from util.logging import log
 from util.const import (KEY_INITIAL_KEY, KEY_TITLE, KEY_ARTIST, KEY_ALBUM, KEY_GENRE, KEY_BPM,
                         KEY_MUSICBRAINZ_RECORDING_ID, KEY_ACOUSTID_ID, KEY_ACOUSTID_FINGERPRINT,
                         KEY_REPLAYGAIN_TRACK_GAIN, KEY_REPLAYGAIN_ALBUM_GAIN,
@@ -382,3 +384,20 @@ def test_save_unwritable_provider_reports_short_cause(tmp_path):
     with pytest.raises(MediaFileSaveError) as info:
         provider.save()
     assert str(info.value) == SAVE_ERROR_CAUSE_READ_ONLY
+
+
+@pytest.mark.skipif(not MP3_FIXTURE.exists(), reason="MP3 fixture not present")
+def test_save_failure_does_not_format_tags_when_debug_is_off(tmp_path):
+    """The tag dump is only built when debug logging is enabled."""
+    provider = _writable_mp3_provider(tmp_path)
+    wrapped = MutagenError(OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), provider._file_path))
+    previous_level = log.level
+    log.setLevel(logging.INFO)
+    try:
+        with patch.object(provider._audio, "save", side_effect=wrapped), \
+                patch.object(type(provider._audio), "__repr__", autospec=True, return_value="tags") as repr_spy:
+            with pytest.raises(MediaFileSaveError):
+                provider.save()
+    finally:
+        log.setLevel(previous_level)
+    repr_spy.assert_not_called()

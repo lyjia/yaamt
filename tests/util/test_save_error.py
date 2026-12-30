@@ -2,7 +2,7 @@ import errno
 
 import pytest
 
-from util.exceptions import MediaFileSaveError, SAVE_ERROR_CAUSES
+from util.exceptions import MediaFileSaveError, SAVE_ERROR_CAUSES, SAVE_ERROR_CAUSE_UNKNOWN
 
 
 @pytest.mark.parametrize("code, cause", [
@@ -32,3 +32,8 @@ def test_unlisted_errno_falls_back_to_strerror():
 def test_error_without_errno_falls_back_to_message():
     error = MediaFileSaveError.from_os_error(OSError("something odd"))
     assert str(error) == "something odd"
+
+
+def test_error_without_errno_or_text_falls_back_to_generic_cause():
+    """mutagen raises a bare IOError on a short read; never show an empty cause."""
+    assert str(MediaFileSaveError.from_os_error(OSError())) == SAVE_ERROR_CAUSE_UNKNOWN

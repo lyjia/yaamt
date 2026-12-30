@@ -35,6 +35,8 @@ SAVE_ERROR_CAUSES: dict[int, str] = {
 }
 
 SAVE_ERROR_CAUSE_READ_ONLY = "File was opened read-only"
+# Last resort when the OS error carries no code and no text (e.g. a short read).
+SAVE_ERROR_CAUSE_UNKNOWN = "The file could not be written"
 
 
 class MediaFileSaveError(Exception):
@@ -50,6 +52,6 @@ class MediaFileSaveError(Exception):
     @classmethod
     def from_os_error(cls, exc: OSError) -> "MediaFileSaveError":
         """Map an OSError to a known cause, falling back to the OS's own
-        short description, then to the exception text."""
-        cause = SAVE_ERROR_CAUSES.get(exc.errno) or exc.strerror or str(exc)
+        short description, then to the exception text, then to a generic cause."""
+        cause = SAVE_ERROR_CAUSES.get(exc.errno) or exc.strerror or str(exc) or SAVE_ERROR_CAUSE_UNKNOWN
         return cls(cause, exc)

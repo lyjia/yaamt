@@ -485,6 +485,7 @@ class MutagenProvider(MetadataProviderBase):
                 raise
             error = MediaFileSaveError.from_os_error(original)
             log.error(f"Failed to save {self._file_path}: {error.cause}")
-            log.debug(f"Raw save error for {self._file_path} (tags: {self._audio!r})", exc_info=True)
+            # Lazy %-formatting: the tag repr is only built when debug logging is on.
+            log.debug("Raw save error for %s (tags: %r)", self._file_path, self._audio, exc_info=True)
             raise error from e
         log.debug(f"Successfully saved file: {self._file_path}")
