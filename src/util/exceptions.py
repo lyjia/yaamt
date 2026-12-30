@@ -1,3 +1,5 @@
+import errno
+
 class SomethingsReallyFuckedUpException(Exception):
     """Exception raised when something goes catastrophically wrong in the system."""
     pass
@@ -14,3 +16,38 @@ class UnwritableTagsError(Exception):
     def __init__(self, tags: list[str]):
         self.tags = list(tags)
         super().__init__(f"No metadata provider can write these tags for this file: {', '.join(self.tags)}")
+
+
+# User-facing causes for OS errors raised while saving a file, keyed by errno.
+# On Windows, Python maps both ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION
+# (file open in another program) to EACCES, so its cause covers both.
+SAVE_ERROR_CAUSES: dict[int, str] = {
+    errno.EACCES: "File is locked by another program or read-only",
+    errno.EPERM: "File is locked by another program or read-only",
+    errno.EROFS: "The drive or folder is read-only",
+    errno.ENOSPC: "The disk is full",
+    errno.ENOENT: "The file no longer exists; it was moved or deleted",
+    errno.EBUSY: "File is in use by another program",
+    errno.ETXTBSY: "File is in use by another program",
+    errno.EIO: "The disk reported an error while writing",
+}
+
+SAVE_ERROR_CAUSE_READ_ONLY = "File was opened read-only"
+
+
+class MediaFileSaveError(Exception):
+    """Raised when writing a file's tags fails. ``str()`` is a short,
+    user-facing ``cause``; ``original`` is the underlying exception, kept for
+    logs and tests."""
+
+    def __init__(self, cause: str, original: BaseException | None = None):
+        self.cause = cause
+        self.original = original
+        super().__init__(cause)
+
+    @classmethod
+    def from_os_error(cls, exc: OSError) -> "MediaFileSaveError":
+        """Map an OSError to a known cause, falling back to the OS's own
+        short description, then to the exception text."""
+        cause = SAVE_ERROR_CAUSES.get(exc.errno) or exc.strerror or str(exc)
+        return cls(cause, exc)
