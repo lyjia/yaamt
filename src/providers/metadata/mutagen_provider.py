@@ -16,7 +16,7 @@ from mutagen.oggvorbis import OggVorbis
 from models.tag_info import TagInfo
 from util.const import KEY_DATE, KEY_BITRATE, KEY_CHANNELS, KEY_FORMAT, KEY_SAMPLE_RATE, KEY_LENGTH, KEY_BITS_PER_SAMPLE, \
     KEY_TOTAL_SAMPLES, ALL_TAGS, KEY_INITIAL_KEY, KEY_ALBUM, KEY_BPM, KEY_COMPOSER, KEY_COPYRIGHT, KEY_ENCODED_BY, \
-    KEY_LYRICIST, KEY_LENGTH as KEY_LENGTH_TAG, KEY_MEDIA, KEY_MOOD, KEY_GROUPING, KEY_TITLE, KEY_VERSION, KEY_ARTIST, \
+    KEY_LYRICIST, KEY_MEDIA, KEY_MOOD, KEY_GROUPING, KEY_TITLE, KEY_VERSION, KEY_ARTIST, \
     KEY_ALBUM_ARTIST, KEY_CONDUCTOR, KEY_ARRANGER, KEY_DISC_NUMBER, KEY_ORGANIZATION, KEY_TRACK_NUMBER, KEY_AUTHOR, \
     KEY_ALBUM_ARTIST_SORT, KEY_ALBUM_SORT, KEY_COMPOSER_SORT, KEY_ARTIST_SORT, KEY_TITLE_SORT, KEY_ISRC, \
     KEY_DISC_SUBTITLE, KEY_LANGUAGE, KEY_GENRE, KEY_COMMENT, KEY_MUSICBRAINZ_RECORDING_ID, KEY_ACOUSTID_ID, \
@@ -224,7 +224,6 @@ MUT_EASY_TAG_NAMES = ['album',
                       'copyright',
                       'encodedby',
                       'lyricist',
-                      'length',
                       'media',
                       'mood',
                       'grouping',
@@ -274,7 +273,6 @@ MUTAGEN_TO_GENERIC_MAP = {
     'copyright': KEY_COPYRIGHT,
     'encodedby': KEY_ENCODED_BY,
     # 'lyricist': KEY_LYRICIST, # No generic key for this yet
-    # 'length': KEY_LENGTH_TAG, # This is a stream info key
     # 'media': KEY_MEDIA, # No generic key for this yet
     'mood': KEY_MOOD,
     'grouping': KEY_GROUPING,
