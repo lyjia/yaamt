@@ -288,9 +288,9 @@ def test_initial_key_read_write(tmp_path, monkeypatch):
     assert result is True, "setData should return True for successful edit"
 
     # Commit the staged changes
-    saved_file_ids, errors = edit_manager.commit_changes_sync()
-    assert len(errors) == 0, f"Errors occurred during save: {errors}"
-    assert media_file_read.file_id in saved_file_ids, "File should have been saved"
+    report = edit_manager.commit_changes_sync()
+    assert not report.failed, f"Errors occurred during save: {report.errors}"
+    assert media_file_read.file_id in report.saved_file_ids, "File should have been saved"
 
     # Test 5: Verify the new key was persisted
     media_file_final = MediaFile(str(temp_media_path))

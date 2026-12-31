@@ -1,4 +1,5 @@
 import threading
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal, QThread, Slot
 from typing import Any
@@ -14,6 +15,31 @@ DEFAULT_COMMIT_WAIT_TIMEOUT_MS = 30_000
 
 # commit_progress is emitted as (percent_complete, 100).
 PROGRESS_TOTAL_PERCENT = 100
+
+
+@dataclass
+class SaveReport:
+    """
+    Outcome of one save pass over the staged changes.
+
+    ``saved_file_ids`` lists files that were written, including files where
+    only some tags were written (see UnwritableTagsError); such a file also
+    appears in ``failed``. ``failed`` maps a file id to its error message.
+    """
+    saved_file_ids: list[int] = field(default_factory=list)
+    failed: dict[int, str] = field(default_factory=dict)
+    # Human-readable name of each failed file (its path), used by ``errors``.
+    _failed_labels: dict[int, str] = field(default_factory=dict, repr=False)
+
+    def add_failure(self, file_id: int, label: str, message: str) -> None:
+        """Record that ``file_id`` (shown as ``label``) failed with ``message``."""
+        self.failed[file_id] = message
+        self._failed_labels[file_id] = label
+
+    @property
+    def errors(self) -> list[str]:
+        """Failures as ``"<path>: <message>"`` strings, in the order they occurred."""
+        return [f"{self._failed_labels[file_id]}: {message}" for file_id, message in self.failed.items()]
 
 
 class _CommitWorker(QObject):
@@ -218,18 +244,17 @@ class EditManager(QObject):
 
             self.staged_changes_exist.emit(self.has_staged_changes())
 
-    def _save_changes_impl(self) -> tuple[list[int], list[str]]:
+    def _save_changes_impl(self) -> SaveReport:
         """
         Core save logic that can be used by both synchronous and asynchronous operations.
 
         Returns:
-            Tuple of ``(written_file_ids, errors)``. ``written_file_ids`` includes
-            files where only some tags were written (see UnwritableTagsError).
+            A SaveReport of the files written and the files that failed.
         """
         log.debug("Starting save operation...")
-        saved_file_ids: list[int] = []
+        report = SaveReport()
+        saved_file_ids = report.saved_file_ids
         unsavable_file_ids: list[int] = []
-        errors: list[str] = []
 
         with self._save_lock:
             # Snapshot the staged changes so the dict lock is not held across
@@ -244,7 +269,7 @@ class EditManager(QObject):
 
             total_files = len(snapshot)
             if total_files == 0:
-                return saved_file_ids, errors
+                return report
 
             for index, (file_id, changes) in enumerate(snapshot.items()):
                 media_file = self._media_files.get(file_id)
@@ -252,7 +277,7 @@ class EditManager(QObject):
                     # Cannot ever succeed; drop the entry below rather than
                     # leaving it to fail on every subsequent save.
                     log.error(f"No MediaFile registered for file id {file_id}; dropping its staged changes")
-                    errors.append(f"file id {file_id}: no registered MediaFile instance")
+                    report.add_failure(file_id, f"file id {file_id}", "no registered MediaFile instance")
                     unsavable_file_ids.append(file_id)
                     continue
                 try:
@@ -266,11 +291,11 @@ class EditManager(QObject):
                     # discard it like a saved change instead of retrying it on
                     # every later commit.
                     log.error(f"Unwritable tags in {media_file.file_path}: {e.tags}")
-                    errors.append(f"{media_file.file_path}: {e}. These edits were discarded.")
+                    report.add_failure(file_id, media_file.file_path, f"{e}. These edits were discarded.")
                     saved_file_ids.append(file_id)
                 except Exception as e:
                     log.error(f"Error saving file {media_file.file_path}: {e}")
-                    errors.append(f"{media_file.file_path}: {e}")
+                    report.add_failure(file_id, media_file.file_path, str(e))
                 finally:
                     if self._playback_coordinator:
                         self._playback_coordinator.release_file(media_file.file_path)
@@ -288,21 +313,21 @@ class EditManager(QObject):
                     self._staged_changes.pop(file_id, None)
                 self.staged_changes_exist.emit(self.has_staged_changes())
 
-        return saved_file_ids, errors
+        return report
 
     def _save_changes(self):
         """
         Saves staged changes and reports the outcome via signals. Runs inside
         the commit thread via _CommitWorker (see commit_changes()).
         """
-        saved_file_ids, errors = self._save_changes_impl()
+        report = self._save_changes_impl()
 
-        if saved_file_ids:
-            self.files_written.emit(saved_file_ids)
-        if errors:
-            self.commit_failed.emit(errors)
+        if report.saved_file_ids:
+            self.files_written.emit(report.saved_file_ids)
+        if report.failed:
+            self.commit_failed.emit(report.errors)
         else:
-            self.commit_finished.emit(saved_file_ids)
+            self.commit_finished.emit(report.saved_file_ids)
 
     def commit_changes(self, autosave_override: bool = False) -> bool:
         """
@@ -380,15 +405,16 @@ class EditManager(QObject):
             return True
         return thread.wait(timeout_ms)
 
-    def commit_changes_sync(self) -> tuple[list[int], list[str]]:
+    def commit_changes_sync(self) -> SaveReport:
         """
-        Commit all staged changes to the files synchronously. Used by the CLI to bypass the background thread.
+        Commit all staged changes to the files synchronously, emitting none of
+        the commit_* signals. Used by the CLI, the analyzer dispatcher and
+        quit-time saves to bypass the background thread.
 
         Returns:
-            Tuple of ``(saved_file_ids, errors)``.
+            A SaveReport of the files written and the files that failed.
         """
-        saved_file_ids, errors = self._save_changes_impl()
-        return saved_file_ids, errors
+        return self._save_changes_impl()
 
     def reset_changes(self) -> None:
         """

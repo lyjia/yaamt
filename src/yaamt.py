@@ -373,15 +373,15 @@ def cmd_write(args: argparse.Namespace) -> int:
             edit_manager.stage_change(writable_files, change['key'], change['value'], False)
 
     # Commit changes
-    saved_files, errors = edit_manager.commit_changes_sync()
+    report = edit_manager.commit_changes_sync()
 
-    if errors:
+    if report.failed:
         log.error("Commit failed with errors:")
-        for error in errors:
+        for error in report.errors:
             log.error(f"  - {error}")
         return SYS_RETURN_ERROR
 
-    print(f"Successfully updated {len(saved_files)} file(s)")
+    print(f"Successfully updated {len(report.saved_file_ids)} file(s)")
     if refused:
         return SYS_RETURN_ERROR
     return SYS_RETURN_SUCCESS

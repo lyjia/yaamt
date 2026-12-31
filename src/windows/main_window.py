@@ -330,7 +330,7 @@ class MainWindow(QMainWindow):
         if reply == QMessageBox.Save:
             # Quit-time saves run synchronously: a background commit thread
             # would be torn down mid-write as the application exits.
-            _, errors = self.edit_manager.commit_changes_sync()
+            errors = self.edit_manager.commit_changes_sync().errors
             if errors:
                 self._show_error_message("Error Saving Changes", "\n".join(errors))
 
