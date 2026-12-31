@@ -319,6 +319,7 @@ class AnalyzerDispatcher(QObject):
 - Manages task queue and execution lifecycle
 - Routes all tag writes through `EditManager.stage_change()` so the autosave preference gates whether they hit disk
 - Commits synchronously at end-of-batch — `analysis_completed` does not fire until disk writes are done, avoiding the race where post-analysis UI refresh runs before the save thread completes
+- A file whose write fails in that commit is reported as a failed file in the summary (message prefixed "Analyzed, but the result could not be saved"), so "successful" means written; its edit stays staged in `EditManager` for retry. The CLI's `analyze -w` does the same
 - For `BatchAnalyzerBase` analyzers, defers per-file `_apply_results` until after `aggregate_results` runs in `_finish_processing`
 - Provides summary data for the summary dialog
 
@@ -646,7 +647,7 @@ File Menu / Right-click Context Menu
    - File locked
    - Insufficient permissions
    - Disk full
-   - **Action**: Report as "Failed", show error in summary
+   - **Action**: Report as "Failed", show error in summary. The end-of-batch commit's `SaveReport` maps each failed file to its error; the dispatcher turns that file's successful result into a failed one and keeps the staged edit for retry
 
 ### Analyzer Error Handling Pattern
 

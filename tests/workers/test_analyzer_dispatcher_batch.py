@@ -26,8 +26,10 @@ from util.const import (
 )
 from util.diatonic_key import NotationFormat
 from workers.analyzer_dispatcher import (
+    SAVE_FAILED_PREFIX,
     AnalysisTask,
     AnalyzerDispatcher,
+    apply_save_report,
 )
 
 
@@ -242,6 +244,85 @@ class TestAutosaveIntegration:
         assert not em.has_staged_changes()
         mf2 = MediaFile(str(flac_copies[0]))
         assert mf2.get_tag_simple(KEY_COMMENT) == "stub per-file"
+
+
+class TestSaveFailureReporting:
+    """Issue #100: with autosave on, a file whose write fails is reported as a
+    failed file, not as a successful analysis; its edit stays staged."""
+
+    PERMISSION_ERROR = "[Errno 13] Permission denied"
+
+    def _run_with_one_unwritable_file(self, flac_copies, monkeypatch):
+        em = _reset_edit_manager()
+        d = _dispatcher_for(_StubNonBatchAnalyzer)
+        good = MediaFile(str(flac_copies[0]), enable_write=True)
+        bad = MediaFile(str(flac_copies[1]), enable_write=True)
+        for mf in (good, bad):
+            task = _make_task(_StubNonBatchAnalyzer, mf)
+            d._apply_results(task)
+            d.completed_tasks.append(task)
+        def refuse_save(changes):
+            raise PermissionError(self.PERMISSION_ERROR)
+        monkeypatch.setattr(bad, 'save', refuse_save)
+        return em, d, good, bad
+
+    def test_failed_write_is_counted_as_failed(self, flac_copies, monkeypatch):
+        em, d, good, bad = self._run_with_one_unwritable_file(flac_copies, monkeypatch)
+        d._finalize_writes()
+
+        summary = d.get_summary()
+        assert summary['total'] == 2
+        assert summary['successful'] == 1
+        assert summary['skipped'] == []
+        assert summary['failed'] == [(bad.file_path, SAVE_FAILED_PREFIX + self.PERMISSION_ERROR)]
+
+        bad_task = next(t for t in d.completed_tasks if t.media_file is bad)
+        assert bad_task.result.success is False
+        # The computed data is kept on the failed result.
+        assert bad_task.result.data == {KEY_COMMENT: "stub per-file"}
+
+        # The good file was written; the bad file's edit stays staged for retry.
+        assert MediaFile(str(flac_copies[0])).get_tag_simple(KEY_COMMENT) == "stub per-file"
+        assert em.get_staged_value_for_file(good, KEY_COMMENT) is None
+        assert em.get_staged_value_for_file(bad, KEY_COMMENT) == "stub per-file"
+        em.reset_changes()
+
+    def test_completion_signal_sees_post_write_summary(self, flac_copies, monkeypatch):
+        em, d, good, bad = self._run_with_one_unwritable_file(flac_copies, monkeypatch)
+        summaries = []
+        d.analysis_completed.connect(lambda: summaries.append(d.get_summary()))
+        d._finish_processing()
+        em.reset_changes()
+
+        assert len(summaries) == 1
+        assert summaries[0]['successful'] == 1
+        assert [path for path, _ in summaries[0]['failed']] == [bad.file_path]
+
+    def test_autosave_off_counts_analyses(self, flac_copies, monkeypatch):
+        em, d, good, bad = self._run_with_one_unwritable_file(flac_copies, monkeypatch)
+        em.set_autosave(False)
+        try:
+            d._finalize_writes()
+        finally:
+            em.set_autosave(True)
+
+        # Nothing was saved, so nothing failed: both stay staged and successful.
+        assert d.get_summary()['successful'] == 2
+        assert em.get_staged_value_for_file(bad, KEY_COMMENT) == "stub per-file"
+        em.reset_changes()
+
+    def test_skipped_and_failed_results_are_left_alone(self):
+        from models.edit_manager import SaveReport
+        from unittest.mock import MagicMock
+        mf = MagicMock(file_id=7)
+        report = SaveReport()
+        report.add_failure(7, "x.flac", "boom")
+
+        skipped = AnalyzerResult(success=True, skipped=True, error="why")
+        failed = AnalyzerResult(success=False, error="analysis error")
+        assert apply_save_report(skipped, mf, report) is skipped
+        assert apply_save_report(failed, mf, report) is failed
+        assert apply_save_report(None, mf, report) is None
 
 
 class TestProgressTotal:
