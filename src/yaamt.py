@@ -21,7 +21,7 @@ from models.media_file import MediaFile
 from models.settings import settings as qsettings
 from providers import get_analyzer_by_name, get_analyzers_by_category, AnalyzerCategory
 from providers.analysis.base import AnalyzerBase, AnalyzerResult
-from workers.analyzer_dispatcher import AnalyzerDispatcher, skip_if_unwritable
+from workers.analyzer_dispatcher import AnalyzerDispatcher, apply_save_report, skip_if_unwritable
 from util.const import ALL_TAGS, ANALYSIS_STATUS_SUCCESS, ANALYSIS_STATUS_SKIPPED, ANALYSIS_STATUS_ERROR
 from util.debug import add_debug_argument, initialize_debug_and_logging
 from util.exceptions import UnwritableTagsError
@@ -373,15 +373,15 @@ def cmd_write(args: argparse.Namespace) -> int:
             edit_manager.stage_change(writable_files, change['key'], change['value'], False)
 
     # Commit changes
-    saved_files, errors = edit_manager.commit_changes_sync()
+    report = edit_manager.commit_changes_sync()
 
-    if errors:
+    if report.failed:
         log.error("Commit failed with errors:")
-        for error in errors:
+        for error in report.errors:
             log.error(f"  - {error}")
         return SYS_RETURN_ERROR
 
-    print(f"Successfully updated {len(saved_files)} file(s)")
+    print(f"Successfully updated {len(report.saved_file_ids)} file(s)")
     if refused:
         return SYS_RETURN_ERROR
     return SYS_RETURN_SUCCESS
@@ -556,10 +556,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
     # Commit everything staged.
     if args.write_tags and edit_manager_for_writes is not None:
-        saved, errors = edit_manager_for_writes.commit_changes_sync()
-        if errors:
-            for err in errors:
-                log.error(f"Save error: {err}")
+        report = edit_manager_for_writes.commit_changes_sync()
+        for err in report.errors:
+            log.error(f"Save error: {err}")
+        # A file whose tags could not be written is reported as an error, so
+        # the output and exit code reflect what reached the disk.
+        for task, result_dict in zip(tasks, results):
+            result = apply_save_report(task.result, task.media_file, report)
+            if result is not task.result:
+                task.result = result
+                result_dict['status'] = analysis_status(result)
+                result_dict['error'] = result.error
 
     # Format and output results
     output = format_analysis_results(

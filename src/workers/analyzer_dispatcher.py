@@ -5,7 +5,7 @@ This module provides a singleton dispatcher that manages a queue of analysis
 tasks, executes them in worker threads, and emits Qt signals for progress updates.
 """
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import time
 import concurrent.futures
 import os
@@ -25,6 +25,14 @@ from util.const import (
 )
 from util.exceptions import UnwritableTagsError
 from util.logging import log
+
+if TYPE_CHECKING:
+    from models.edit_manager import SaveReport
+
+
+# Prefixes the EditManager's error message on a result whose analysis
+# succeeded but whose tags could not be written to the file.
+SAVE_FAILED_PREFIX = "Analyzed, but the result could not be saved: "
 
 
 # Global process pool executor (module-level to be shared across instances).
@@ -129,6 +137,23 @@ def skip_if_unwritable(media_file: MediaFile, data: dict[str, Any]) -> AnalyzerR
     if not unwritable:
         return None
     return AnalyzerResult(success=True, skipped=True, data=data, error=str(UnwritableTagsError(unwritable)))
+
+
+def apply_save_report(result: AnalyzerResult | None, media_file: MediaFile,
+                      report: "SaveReport") -> AnalyzerResult | None:
+    """
+    Return ``result`` as it stands after the save described by ``report``, so
+    that "successful" means written: a successful result whose file failed to
+    save becomes a failed result carrying the save error, with the computed
+    data kept. Skipped and failed results are returned as-is: nothing of
+    theirs was staged, so a save failure for that file came from another edit.
+    """
+    if not result or not result.success or result.skipped:
+        return result
+    error = report.failed.get(media_file.file_id)
+    if error is None:
+        return result
+    return AnalyzerResult(success=False, data=result.data, error=SAVE_FAILED_PREFIX + error)
 
 
 class AnalysisTask:
@@ -806,12 +831,17 @@ class AnalyzerDispatcher(QObject):
                 )
                 return
 
-            saved, errors = edit_manager.commit_changes_sync()
-            if errors:
-                for err in errors:
+            report = edit_manager.commit_changes_sync()
+            if report.failed:
+                for err in report.errors:
                     log.error(f"Save error: {err}")
+                # Report each failed write as a failed file, so the summary
+                # dialog, its retry selection and the report all show it.
+                # The edit itself stays staged in EditManager for retry.
+                for task in self.completed_tasks:
+                    task.result = apply_save_report(task.result, task.media_file, report)
             else:
-                log.info(f"Committed analysis results for {len(saved)} file(s)")
+                log.info(f"Committed analysis results for {len(report.saved_file_ids)} file(s)")
         except Exception as e:
             log.error(f"Failed to commit analysis results: {e}", exc_info=True)
 
@@ -825,17 +855,18 @@ class AnalyzerDispatcher(QObject):
         if self._batch_start_time is not None:
             batch_elapsed = time.perf_counter() - self._batch_start_time
 
-        summary = self.get_summary()
-        log.info(f"Analysis complete: {summary['successful']}/{summary['total']} successful, "
-                f"{len(summary['failed'])} failed, {len(summary['skipped'])} skipped "
-                f"[total time: {batch_elapsed:.2f}s]")
-
         # Batch analyzers: derive cross-file metadata now that every task has
         # finished, then stage the merged per-file data.
         self._run_batch_aggregation()
 
         # Commit everything staged through EditManager during the run.
         self._finalize_writes()
+
+        # Logged after the write so failed writes count as failures.
+        summary = self.get_summary()
+        log.info(f"Analysis complete: {summary['successful']}/{summary['total']} successful, "
+                f"{len(summary['failed'])} failed, {len(summary['skipped'])} skipped "
+                f"[total time: {batch_elapsed:.2f}s]")
 
         # Generate report if requested
         if self.generate_report and self.report_file:

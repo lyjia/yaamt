@@ -352,11 +352,13 @@ class TestEditManager:
         self.edit_manager.stage_change([media_file], 'title', 'Written')
         stage_unwritable_tag(self.edit_manager, media_file, KEY_REMIXER, 'Someone')
 
-        saved_ids, errors = self.edit_manager.commit_changes_sync()
+        report = self.edit_manager.commit_changes_sync()
 
-        # Partly written files count as written so views refresh them.
-        assert saved_ids == [media_file.file_id]
-        assert len(errors) == 1 and KEY_REMIXER in errors[0]
+        # Partly written files count as written so views refresh them, and
+        # are also reported as failed.
+        assert report.saved_file_ids == [media_file.file_id]
+        assert list(report.failed) == [media_file.file_id]
+        assert len(report.errors) == 1 and KEY_REMIXER in report.errors[0]
         assert not self.edit_manager.has_staged_changes()
         assert MediaFile(media_file.file_path).get_tag_simple('title') == 'Written'
 
@@ -385,17 +387,18 @@ class TestEditManager:
         self.edit_manager.stage_change([self.dummy_media_file], 'title', 'Keep Me')
 
         with patch.object(self.dummy_media_file, 'save', side_effect=OSError("disk full")):
-            saved, errors = self.edit_manager.commit_changes_sync()
+            report = self.edit_manager.commit_changes_sync()
 
-        assert saved == []
-        assert len(errors) == 1
+        assert report.saved_file_ids == []
+        assert len(report.errors) == 1
         assert self.edit_manager.get_staged_value_for_file(self.dummy_media_file, 'title') == 'Keep Me'
         assert self.edit_manager.has_staged_changes() is True
 
         # A later, successful save picks the retained edit back up.
-        saved, errors = self.edit_manager.commit_changes_sync()
-        assert saved == [self.dummy_media_file.file_id]
-        assert errors == []
+        report = self.edit_manager.commit_changes_sync()
+        assert report.saved_file_ids == [self.dummy_media_file.file_id]
+        assert report.failed == {}
+        assert report.errors == []
         assert self.edit_manager.has_staged_changes() is False
 
     def test_partial_failure_keeps_only_failed_files_staged(self, temp_media_file_factory):
@@ -408,11 +411,39 @@ class TestEditManager:
         self.edit_manager.stage_change([bad_file], 'title', 'Retained')
 
         with patch.object(bad_file, 'save', side_effect=OSError("disk full")):
-            saved, errors = self.edit_manager.commit_changes_sync()
+            report = self.edit_manager.commit_changes_sync()
 
-        assert saved == [ok_file.file_id]
-        assert len(errors) == 1
+        assert report.saved_file_ids == [ok_file.file_id]
+        # Failures are keyed by file id; errors keep the "<path>: <message>" form.
+        assert report.failed == {bad_file.file_id: "disk full"}
+        assert report.errors == [f"{bad_file.file_path}: disk full"]
         assert self.edit_manager.get_staged_value_for_file(ok_file, 'title') is None
+        assert self.edit_manager.get_staged_value_for_file(bad_file, 'title') == 'Retained'
+
+    def test_threaded_save_failure_signals_keep_their_payloads(self, temp_media_file_factory):
+        """File > Save Changes reports through signals. Their payloads are what
+        the main window's error dialog and row refresh read, so they must keep
+        their shape: files_written gets the written ids, commit_failed the
+        "<path>: <message>" strings, and commit_finished does not fire."""
+        ok_file = temp_media_file_factory('sample_dtmf_ansi.mp3', enable_write=True)
+        bad_file = temp_media_file_factory('sample_dtmf_nometa.flac', enable_write=True)
+        self.edit_manager.register_media_files([ok_file, bad_file])
+        self.edit_manager.stage_change([ok_file], 'title', 'Written')
+        self.edit_manager.stage_change([bad_file], 'title', 'Retained')
+
+        written, failed, finished = [], [], []
+        self.edit_manager.files_written.connect(written.append)
+        self.edit_manager.commit_failed.connect(failed.append)
+        self.edit_manager.commit_finished.connect(finished.append)
+
+        # _save_changes is the body the commit thread runs; calling it here
+        # exercises the signal emission without a QThread.
+        with patch.object(bad_file, 'save', side_effect=OSError("Permission denied")):
+            self.edit_manager._save_changes()
+
+        assert written == [[ok_file.file_id]]
+        assert failed == [[f"{bad_file.file_path}: Permission denied"]]
+        assert finished == []
         assert self.edit_manager.get_staged_value_for_file(bad_file, 'title') == 'Retained'
 
     @pytest.mark.skipif(IN_GITHUB_RUNNER, reason="Crashes in github runner with: Fatal Python error: Aborted on qapp")

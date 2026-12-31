@@ -157,6 +157,54 @@ class TestMainCli:
         assert 'initialkey' in rows[0]['error']
         assert 'Successfully analyzed' not in captured.out
 
+    @pytest.mark.parametrize('with_good_file', [True, False])
+    def test_analyze_write_reports_failed_save_as_error(self, tmp_path, mock_argv, capsys, with_good_file):
+        """Issue #100: `analyze -w` reports a file whose tags could not be
+        written as an error row, and exits with an error when no file was
+        written."""
+        from models.media_file import MediaFile
+        from providers.analysis.base import AnalyzerBase
+        from util.const import KEY_COMMENT
+        from workers.analyzer_dispatcher import SAVE_FAILED_PREFIX
+
+        class StubAnalyzer(AnalyzerBase):
+            name = "Stub Analyzer"
+            description = "test"
+            category = "loudness"
+            version = "1.0.0"
+
+            def analyze(self) -> AnalyzerResult:
+                return AnalyzerResult(success=True, data={KEY_COMMENT: "analyzed"})
+
+        bad_file = tmp_path / "bad.mp3"
+        good_file = tmp_path / "good.mp3"
+        shutil.copy(SOURCE_FILE, bad_file)
+        shutil.copy(SOURCE_FILE, good_file)
+        paths = [str(good_file), str(bad_file)] if with_good_file else [str(bad_file)]
+
+        real_save = MediaFile.save
+
+        def save_refusing_bad_file(media_file, changes):
+            if media_file.file_path == str(bad_file):
+                raise PermissionError("Permission denied")
+            return real_save(media_file, changes)
+
+        report = tmp_path / "report.json"
+        mock_argv.extend(['analyze', 'StubAnalyzer', '-w', '-f', 'json', '-o', str(report), *paths])
+        with patch('yaamt.get_analyzer_by_name', return_value=StubAnalyzer), \
+                patch.object(MediaFile, 'save', save_refusing_bad_file):
+            exit_code = main()
+
+        rows = {row['filepath']: row for row in json.loads(report.read_text(encoding='utf-8'))}
+        assert rows[str(bad_file)]['status'] == ANALYSIS_STATUS_ERROR
+        assert rows[str(bad_file)]['error'] == SAVE_FAILED_PREFIX + "Permission denied"
+        if with_good_file:
+            assert rows[str(good_file)]['status'] == ANALYSIS_STATUS_SUCCESS
+            assert exit_code == SYS_RETURN_SUCCESS
+        else:
+            assert exit_code == SYS_RETURN_ERROR
+            assert 'Successfully analyzed' not in capsys.readouterr().out
+
     def test_write_refuses_tags_the_format_cannot_store(self, tmp_path, mock_argv, capsys):
         """Unwritable tags are refused up front with the file and tag named;
         the storable tags in the same command are still written."""
